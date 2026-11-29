@@ -127,6 +127,17 @@ export async function onRequest(context) {  // Contents of context object
                 console.warn('Image moderation request or response failed');
             }
             if (!['everyone', 'teen', 'adult'].includes(label)) {
+                if (env.WhiteList_Mode === 'true') {
+                    await response.body?.cancel();
+                    return Response.redirect(url.origin + '/whitelist-on.html', 302);
+                }
+                // Retry moderation on a later request by serving no cacheable response or KV verdict.
+                if (response.headers.get('Content-Type')?.startsWith('image/')) {
+                    const fallback = new Response(response.body, response);
+                    fallback.headers.set('Cache-Control', 'no-store');
+                    fallback.headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
+                    return fallback;
+                }
                 await response.body?.cancel();
                 return new Response('Image moderation is temporarily unavailable.', {
                     status: 503,

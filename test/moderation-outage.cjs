@@ -15,7 +15,7 @@ describe('image moderation', function () {
     const archivedPhoto = '01234567890123456789.png';
     const image = 'image bytes';
 
-    async function load(review, metadata = null, id = photo) {
+    async function load(review, metadata = null, id = photo, whiteListMode = undefined) {
         const originalFetch = globalThis.fetch;
         const writes = [];
         let reviews = 0;
@@ -43,6 +43,7 @@ describe('image moderation', function () {
                 env: {
                     TG_Bot_Token: 'test-placeholder',
                     ModerateContentApiKey: 'test-placeholder',
+                    WhiteList_Mode: whiteListMode,
                     img_url: {
                         getWithMetadata: async () => ({ metadata }),
                         put: async (_id, _value, options) => writes.push(options.metadata),
@@ -61,15 +62,30 @@ describe('image moderation', function () {
         ['missing moderation label', () => Response.json({ error: 'Invalid key' })],
         ['failed request', () => { throw new Error('connection failed'); }],
     ]) {
-        it(`returns an uncached 503 without recording approval on ${name}`, async function () {
+        it(`serves an uncached image without recording approval on ${name}`, async function () {
             const { response, writes, reviews } = await load(review);
-            assert.equal(response.status, 503);
+            assert.equal(response.status, 200);
+            assert.equal(await response.text(), image);
             assert.equal(response.headers.get('Cache-Control'), 'no-store');
-            assert.ok(response.headers.has('Retry-After'));
+            assert.equal(response.headers.get('Cloudflare-CDN-Cache-Control'), 'no-store');
             assert.equal(writes.length, 0);
             assert.equal(reviews, 1);
         });
     }
+
+    it('continues enforcing the whitelist and existing block records during a moderation outage', async function () {
+        const unavailable = () => new Response('error code: 525', { status: 525 });
+        const pending = await load(unavailable, null, photo, 'true');
+        assert.equal(pending.response.status, 302);
+        assert.equal(pending.response.headers.get('Location'), 'https://images.example/whitelist-on.html');
+        assert.equal(pending.writes.length, 0);
+        for (const metadata of [{ ListType: 'Block' }, { ListType: 'None', Label: 'adult' }]) {
+            const blocked = await load(unavailable, metadata);
+            assert.equal(blocked.response.status, 302);
+            assert.equal(blocked.response.headers.get('Location'), 'https://images.example/block-img.html');
+            assert.equal(blocked.reviews, 0);
+        }
+    });
 
     it('serves reviewed images while the moderation service is offline', async function () {
         for (const [id, metadata] of [[photo, { ListType: 'White' }], [archivedPhoto, { ListType: 'None', Label: 'everyone' }]]) {
