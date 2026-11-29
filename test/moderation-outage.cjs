@@ -1,0 +1,91 @@
+const { describe, it, before } = require('node:test');
+const assert = require('node:assert/strict');
+const { readFile } = require('node:fs/promises');
+const path = require('node:path');
+
+describe('image moderation', function () {
+    let onRequest;
+
+    before(async function () {
+        const source = await readFile(path.join(__dirname, '../functions/file/[id].js'));
+        ({ onRequest } = await import(`data:text/javascript;base64,${source.toString('base64')}`));
+    });
+
+    const photo = 'AgAC' + 'a'.repeat(64) + '.png';
+    const archivedPhoto = '01234567890123456789.png';
+    const image = 'image bytes';
+
+    async function load(review, metadata = null, id = photo) {
+        const originalFetch = globalThis.fetch;
+        const writes = [];
+        let reviews = 0;
+        globalThis.fetch = async function (input) {
+            const url = new URL(input);
+            if (url.hostname === 'api.telegram.org' && url.pathname.endsWith('/getFile')) {
+                return Response.json({ ok: true, result: { file_path: 'photos/example.jpg' } });
+            }
+            if (url.hostname === 'api.telegram.org' || url.hostname === 'telegra.ph') {
+                return new Response(image, { headers: { 'Content-Type': 'image/jpeg' } });
+            }
+            assert.equal(url.hostname, 'api.moderatecontent.com');
+            reviews++;
+            return review();
+        };
+        try {
+            const response = await onRequest({
+                request: new Request(`https://images.example/file/${id}`),
+                params: { id },
+                env: {
+                    TG_Bot_Token: 'test-placeholder',
+                    ModerateContentApiKey: 'test-placeholder',
+                    img_url: {
+                        getWithMetadata: async () => ({ metadata }),
+                        put: async (_id, _value, options) => writes.push(options.metadata),
+                    },
+                },
+            });
+            return { response, writes, reviews };
+        } finally {
+            globalThis.fetch = originalFetch;
+        }
+    }
+
+    for (const [name, review] of [
+        ['TLS error response', () => new Response('error code: 525\n', { status: 525 })],
+        ['invalid JSON', () => new Response('<html>bad gateway</html>')],
+        ['missing moderation label', () => Response.json({ error: 'Invalid key' })],
+        ['failed request', () => { throw new Error('connection failed'); }],
+    ]) {
+        it(`returns an uncached 503 without recording approval on ${name}`, async function () {
+            const { response, writes, reviews } = await load(review);
+            assert.equal(response.status, 503);
+            assert.equal(response.headers.get('Cache-Control'), 'no-store');
+            assert.ok(response.headers.has('Retry-After'));
+            assert.equal(writes.length, 0);
+            assert.equal(reviews, 1);
+        });
+    }
+
+    it('serves reviewed images while the moderation service is offline', async function () {
+        for (const [id, metadata] of [[photo, { ListType: 'White' }], [archivedPhoto, { ListType: 'None', Label: 'everyone' }]]) {
+            const { response, reviews } = await load(() => assert.fail('unexpected moderation request'), metadata, id);
+            assert.equal(response.status, 200);
+            assert.equal(await response.text(), image);
+            assert.equal(reviews, 0);
+        }
+    });
+
+    it('blocks an adult-rated image on the first request', async function () {
+        const { response, writes } = await load(() => Response.json({ rating_label: 'adult' }));
+        assert.equal(response.status, 302);
+        assert.equal(response.headers.get('Location'), 'https://images.example/block-img.html');
+        assert.equal(writes[0].Label, 'adult');
+    });
+
+    it('returns and stores a successfully reviewed image', async function () {
+        const { response, writes } = await load(() => Response.json({ rating_label: 'everyone' }));
+        assert.equal(response.status, 200);
+        assert.equal(await response.text(), image);
+        assert.equal(writes[0].Label, 'everyone');
+    });
+});

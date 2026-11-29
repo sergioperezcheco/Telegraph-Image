@@ -102,22 +102,44 @@ export async function onRequest(context) {  // Contents of context object
 
             }
         } else {
-            await fetch(`https://api.moderatecontent.com/moderate/?key=` + apikey + `&url=${fileUrl}`).
-                then(async (response) => {
-                    let moderate_data = await response.json();
-                    console.log(moderate_data)
-                    console.log("---env.img_url---")
-                    console.log(env.img_url == "true")
-                    if (typeof env.img_url == "undefined" || env.img_url == null || env.img_url == "") { } else {
-                        //add image to kv
-                        await env.img_url.put(params.id, "", {
-                            metadata: { ListType: "None", Label: moderate_data.rating_label, TimeStamp: time },
-                        });
-                    }
-                    if (moderate_data.rating_label == "adult") {
-                        return Response.redirect(url.origin + "/block-img.html", 302)
-                    }
+            const moderationUrl = new URL('https://api.moderatecontent.com/moderate/');
+            moderationUrl.searchParams.set('key', apikey);
+            moderationUrl.searchParams.set('url', fileUrl);
+            let label;
+            try {
+                const moderation = await fetch(moderationUrl, { redirect: 'error', signal: AbortSignal.timeout(5000) });
+                if (moderation.ok) {
+                    label = (await moderation.json())?.rating_label;
+                } else {
+                    console.warn('Image moderation HTTP status:', moderation.status);
+                    await moderation.body?.cancel();
+                }
+            } catch {
+                console.warn('Image moderation request or response failed');
+            }
+            if (!['everyone', 'teen', 'adult'].includes(label)) {
+                await response.body?.cancel();
+                return new Response('Image moderation is temporarily unavailable.', {
+                    status: 503,
+                    headers: { 'Cache-Control': 'no-store', 'Retry-After': '60' },
                 });
+            }
+            if (env.img_url) {
+                await env.img_url.put(params.id, '', {
+                    metadata: { ListType: 'None', Label: label, TimeStamp: time },
+                });
+            }
+            if (label === 'adult') {
+                await response.body?.cancel();
+                const destination = request.headers.get('Referer')
+                    ? 'https://static-res.pages.dev/teleimage/img-block-compressed.png'
+                    : url.origin + '/block-img.html';
+                return Response.redirect(destination, 302);
+            }
+            if (env.WhiteList_Mode === 'true') {
+                await response.body?.cancel();
+                return Response.redirect(url.origin + '/whitelist-on.html', 302);
+            }
 
         }
     }
