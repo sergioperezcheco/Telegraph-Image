@@ -10,6 +10,7 @@ export async function onRequest(context) {  // Contents of context object
 
     const url = new URL(request.url);
     let fileUrl = 'https://telegra.ph/' + url.pathname + url.search
+    let telegramImageType;
     if (url.pathname.length > 39) {
         const formdata = new FormData();
         formdata.append("file_id", url.pathname);
@@ -25,10 +26,13 @@ export async function onRequest(context) {  // Contents of context object
         const filePath = await getFilePath(env, url.pathname.split(".")[0].split("/")[2]);
         console.log(filePath)
         fileUrl = `https://api.telegram.org/file/bot${env.TG_Bot_Token}/${filePath}`;  
+        if (filePath && /\.jpe?g$/i.test(filePath)) {
+            telegramImageType = 'image/jpeg';
+        }
 
     }
 
-    const response = await fetch(fileUrl, {
+    let response = await fetch(fileUrl, {
         method: request.method,
         headers: request.headers,
         body: request.body,
@@ -36,6 +40,10 @@ export async function onRequest(context) {  // Contents of context object
     console.log(response.ok); // true if the response status is 2xx
     console.log(response.status); // 200
     if (response.ok) {
+        if (telegramImageType && response.headers.get('Content-Type') === 'application/octet-stream') {
+            response = new Response(response.body, response);
+            response.headers.set('Content-Type', telegramImageType);
+        }
         // Referer header equal to the admin page
         console.log(url.origin + "/admin")
         if (request.headers.get('Referer') == url.origin + "/admin") {

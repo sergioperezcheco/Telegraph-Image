@@ -24,8 +24,11 @@ describe('image moderation', function () {
             if (url.hostname === 'api.telegram.org' && url.pathname.endsWith('/getFile')) {
                 return Response.json({ ok: true, result: { file_path: 'photos/example.jpg' } });
             }
-            if (url.hostname === 'api.telegram.org' || url.hostname === 'telegra.ph') {
-                return new Response(image, { headers: { 'Content-Type': 'image/jpeg' } });
+            if (url.hostname === 'api.telegram.org') {
+                return new Response(image, { headers: { 'Content-Type': 'application/octet-stream' } });
+            }
+            if (url.hostname === 'telegra.ph') {
+                return new Response(image, { headers: { 'Content-Type': 'image/png' } });
             }
             assert.equal(url.hostname, 'api.moderatecontent.com');
             reviews++;
@@ -70,6 +73,7 @@ describe('image moderation', function () {
         for (const [id, metadata] of [[photo, { ListType: 'White' }], [archivedPhoto, { ListType: 'None', Label: 'everyone' }]]) {
             const { response, reviews } = await load(() => assert.fail('unexpected moderation request'), metadata, id);
             assert.equal(response.status, 200);
+            assert.equal(response.headers.get('Content-Type'), id === photo ? 'image/jpeg' : 'image/png');
             assert.equal(await response.text(), image);
             assert.equal(reviews, 0);
         }
