@@ -43,6 +43,7 @@ export async function onRequest(context) {  // Contents of context object
         if (telegramImageType && response.headers.get('Content-Type') === 'application/octet-stream') {
             response = new Response(response.body, response);
             response.headers.set('Content-Type', telegramImageType);
+            response.headers.set('Content-Disposition', 'inline');
         }
         // Referer header equal to the admin page
         console.log(url.origin + "/admin")
